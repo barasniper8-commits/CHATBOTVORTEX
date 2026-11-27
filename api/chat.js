@@ -16,40 +16,53 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: "GROQ_API_KEY belum diatur di Vercel Environment Variables." });
     }
 
-    function trimToWordLimit(text, maxWords = 28) {
-        let clean = String(text || "")
-            .replace(/<think>[\s\S]*?<\/think>/gi, " ")
-            .replace(/\s+/g, " ")
-            .trim();
+    function sanitizeReply(rawText, maxWords = 200) {
+        let text = String(rawText || "");
 
-        if (!clean) return "";
+        // Hapus blok <think>...</think> atau <thought>...</thought>
+        text = text.replace(/<(think|thought|analysis|reasoning)>[\s\S]*?<\/\1>/gi, " ");
 
-        const words = clean.split(" ").filter(Boolean);
-        if (words.length <= maxWords) {
-            return clean;
+        // Pecah per baris dan buang baris yang merupakan catatan proses berpikir / instruksi bahasa Inggris
+        const metaPatterns = [
+            /^\s*(we need to|the user asks|the user is asking|let's respond|let us respond|respond with|style:|tone:|rule:|note:|reasoning:|analysis:)/i,
+            /\b(meaning "what are|in indonesian, style humorous|1[–-]30 words|1[–-]200 words)\b/i
+        ];
+
+        const lines = text
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .filter((line) => !metaPatterns.some((rx) => rx.test(line)));
+
+        text = lines.join(" ").replace(/\s+/g, " ").trim();
+        if (!text) return "";
+
+        const words = text.split(" ").filter(Boolean);
+        if (words.length > maxWords) {
+            const slice = words.slice(0, maxWords).join(" ");
+            const lastPunct = Math.max(slice.lastIndexOf("."), slice.lastIndexOf("!"), slice.lastIndexOf("?"));
+            if (lastPunct >= Math.floor(slice.length * 0.6)) {
+                return slice.slice(0, lastPunct + 1).trim();
+            }
+            return slice;
         }
 
-        // Potong rapi di akhir kalimat atau tanda baca terdekat jika memungkinkan
-        const slice = words.slice(0, maxWords).join(" ");
-        const lastPunct = Math.max(slice.lastIndexOf("."), slice.lastIndexOf("!"), slice.lastIndexOf("?"));
-        if (lastPunct >= Math.floor(slice.length * 0.55)) {
-            return slice.slice(0, lastPunct + 1).trim();
-        }
-        return slice;
+        return text;
     }
 
     try {
         const { systemPrompt, messages } = req.body || {};
-        const safeMessages = Array.isArray(messages) ? messages.slice(-12) : [];
+        const safeMessages = Array.isArray(messages) ? messages.slice(-14) : [];
 
-        const enhancedSystemPrompt = `${systemPrompt || ""}
+        const finalSystemPrompt = `${systemPrompt || ""}
 PENTING:
-- Jawab maksimal 25 kata dalam 1 kalimat utuh (jangan terpotong).
-- Selalu nyambung dengan obrolan sebelumnya.
-- Jika user tanya "yang 1 bulan" setelah bahas VPS Anti Mati atau Script Bot, sebutkan harga paket 1 bulan / 30 hari yang relevan.`.trim();
+- Balas langsung ke pengguna dalam bahasa Indonesia alami (1 sampai 200 kata).
+- DILARANG menulis catatan berpikir, rencana jawaban, atau terjemahan maksud user.
+- Panggil pengguna dengan luwes menggunakan "kak", "abang", "bro", atau "mas".
+- Selalu nyambung dengan konteks obrolan sebelumnya.`.trim();
 
         const chatMessages = [
-            { role: "system", content: enhancedSystemPrompt },
+            { role: "system", content: finalSystemPrompt },
             ...safeMessages
         ];
 
@@ -64,20 +77,21 @@ PENTING:
                     .map((m) => m?.id)
                     .filter((id) =>
                         typeof id === "string" &&
-                        !/whisper|guard|tts|embedding|moderation|vision/i.test(id)
+                        !/whisper|guard|tts|embedding|moderation|vision|audio|playai/i.test(id)
                     );
 
-                const preferred = allIds.filter((id) => /llama|gpt-oss|qwen|gemma/i.test(id));
-                const others = allIds.filter((id) => !preferred.includes(id));
-                dynamicModels = [...preferred, ...others];
+                // Prioritaskan model non-reasoning/chat cepat dulu, lalu model lain
+                const chatFirst = allIds.filter((id) => /llama|gemma|mixtral/i.test(id));
+                const others = allIds.filter((id) => !chatFirst.includes(id));
+                dynamicModels = [...chatFirst, ...others];
             }
         } catch (_) {}
 
         const fallbackModels = [
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
+            "gemma2-9b-it",
             "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b",
             "qwen/qwen3-32b"
         ];
 
@@ -95,8 +109,8 @@ PENTING:
                 },
                 body: JSON.stringify({
                     model,
-                    temperature: 0.65,
-                    max_tokens: 220,
+                    temperature: 0.7,
+                    max_tokens: 550,
                     messages: chatMessages
                 })
             });
@@ -111,8 +125,9 @@ PENTING:
 
             if (groqRes.ok) {
                 const msg = data?.choices?.[0]?.message || {};
-                const rawContent = msg.content || msg.reasoning_content || msg.reasoning || "";
-                const reply = trimToWordLimit(rawContent, 28);
+                // Utamakan msg.content; jika kosong baru cek reasoning_content
+                const candidateText = msg.content || msg.reasoning_content || "";
+                const reply = sanitizeReply(candidateText, 200);
 
                 if (reply) {
                     return res.status(200).json({ reply, modelUsed: model });
