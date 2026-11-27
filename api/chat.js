@@ -28,7 +28,7 @@ export default async function handler(req, res) {
             body: JSON.stringify({
                 model: "llama-3.3-70b-versatile",
                 temperature: 0.75,
-                max_tokens: 450,
+                max_tokens: 90,
                 messages: [
                     { role: "system", content: systemPrompt },
                     ...(Array.isArray(messages) ? messages : [])
@@ -37,7 +37,14 @@ export default async function handler(req, res) {
         });
 
         const data = await groqRes.json();
-        const reply = data?.choices?.[0]?.message?.content?.trim() || "Maaf kak, aku lagi keselip kabel dikit, coba tanya lagi ya!";
+        let reply = data?.choices?.[0]?.message?.content?.trim() || "Maaf kak, kabel otakku tersandung dikit, ulangi ya!";
+
+        // Batasi maksimal 30 kata agar selalu ringkas
+        const words = reply.split(/\s+/).filter(Boolean);
+        if (words.length > 30) {
+            reply = words.slice(0, 30).join(" ");
+        }
+
         return res.status(200).json({ reply });
     } catch (err) {
         return res.status(500).json({ error: err.message || "Gagal menghubungi AI" });
