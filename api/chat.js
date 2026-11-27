@@ -16,16 +16,15 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: "GROQ_API_KEY belum diatur di Vercel Environment Variables." });
     }
 
-    function sanitizeReply(rawText, maxWords = 200) {
+    function sanitizeReply(rawText, profileName, maxWords = 200) {
         let text = String(rawText || "");
 
-        // Hapus blok <think>...</think> atau <thought>...</thought>
+        // Hapus blok tag reasoning / think
         text = text.replace(/<(think|thought|analysis|reasoning)>[\s\S]*?<\/\1>/gi, " ");
 
-        // Potong jika model mulai mengarang lanjutan giliran percakapan ([USER], [ASSISTANT], User:, Assistant:)
-        text = text.split(/\n?\s*(\[(?:USER|ASSISTANT|SYSTEM)\]|(?:User|Assistant)\s*:)/i)[0];
+        // Potong jika model mulai mensimulasikan giliran [USER] atau [ASSISTANT]
+        text = text.split(/\n?\s*\[(USER|ASSISTANT|SYSTEM|HUMAN|AI)\]/i)[0];
 
-        // Buang baris meta-instruksi berbahasa Inggris jika sempat muncul
         const metaPatterns = [
             /^\s*(we need to|the user asks|the user is asking|let's respond|let us respond|respond with|style:|tone:|rule:|note:|reasoning:|analysis:)/i,
             /\b(meaning "what are|in indonesian, style humorous|1[–-]30 words|1[–-]200 words)\b/i
@@ -50,19 +49,29 @@ export default async function handler(req, res) {
             return slice;
         }
 
+        // Pastikan tidak berakhiran frasa "tunjukkan kebutuhan Anda..." yang kaku
+        if (/tunjukkan kebutuhan anda/i.test(text) && profileName) {
+            text = text.replace(/tunjukkan kebutuhan anda[^.!?]*[.!?]?/gi, "").trim();
+        }
+
         return text;
     }
 
     try {
-        const { systemPrompt, messages } = req.body || {};
+        const { systemPrompt, messages, userName } = req.body || {};
+        const cleanUserName = String(userName || "").trim();
         const safeMessages = Array.isArray(messages) ? messages.slice(-14) : [];
 
+        const identityLine = cleanUserName
+            ? `Nama profil pengguna yang sedang chat adalah "${cleanUserName}". Panggil pengguna dengan nama "${cleanUserName}" (boleh dipadukan luwes dengan kak/abang/bro/mas jika cocok).`
+            : `Panggil pengguna dengan luwes menggunakan "kak", "abang", "bro", atau "mas".`;
+
         const finalSystemPrompt = `${systemPrompt || ""}
-PENTING:
-- Balas langsung ke pengguna dalam bahasa Indonesia alami (1 sampai 200 kata).
-- Panggil pengguna dengan "kak" atau "bre" secara luwes.
-- DILARANG menulis "[USER]", "[ASSISTANT]", catatan berpikir, atau mengarang balasan pengguna.
-- Selalu nyambung dengan konteks obrolan sebelumnya.`.trim();
+ATURAN KETAT:
+- ${identityLine}
+- Panjang jawaban 1 sampai 200 kata, bahasa Indonesia alami, ramah, sopan, dan lucu ringan.
+- DILARANG menulis catatan berpikir, instruksi, atau melanjutkan teks seolah-olah mengetikkan balasan "[USER]".
+- Selalu nyambung dengan pertanyaan dan riwayat obrolan sebelumnya.`.trim();
 
         const chatMessages = [
             { role: "system", content: finalSystemPrompt },
@@ -113,8 +122,8 @@ PENTING:
                     model,
                     temperature: 0.7,
                     max_tokens: 550,
-                    messages: chatMessages,
-                    stop: ["[USER]", "[ASSISTANT]", "User:", "Assistant:"]
+                    stop: ["[USER]", "[user]", "User:", "[ASSISTANT]"],
+                    messages: chatMessages
                 })
             });
 
@@ -129,7 +138,7 @@ PENTING:
             if (groqRes.ok) {
                 const msg = data?.choices?.[0]?.message || {};
                 const candidateText = msg.content || msg.reasoning_content || "";
-                const reply = sanitizeReply(candidateText, 200);
+                const reply = sanitizeReply(candidateText, cleanUserName, 200);
 
                 if (reply) {
                     return res.status(200).json({ reply, modelUsed: model });
