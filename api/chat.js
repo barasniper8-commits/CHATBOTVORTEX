@@ -16,14 +16,43 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: "GROQ_API_KEY belum diatur di Vercel Environment Variables." });
     }
 
+    function trimToWordLimit(text, maxWords = 28) {
+        let clean = String(text || "")
+            .replace(/<think>[\s\S]*?<\/think>/gi, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        if (!clean) return "";
+
+        const words = clean.split(" ").filter(Boolean);
+        if (words.length <= maxWords) {
+            return clean;
+        }
+
+        // Potong rapi di akhir kalimat atau tanda baca terdekat jika memungkinkan
+        const slice = words.slice(0, maxWords).join(" ");
+        const lastPunct = Math.max(slice.lastIndexOf("."), slice.lastIndexOf("!"), slice.lastIndexOf("?"));
+        if (lastPunct >= Math.floor(slice.length * 0.55)) {
+            return slice.slice(0, lastPunct + 1).trim();
+        }
+        return slice;
+    }
+
     try {
         const { systemPrompt, messages } = req.body || {};
+        const safeMessages = Array.isArray(messages) ? messages.slice(-12) : [];
+
+        const enhancedSystemPrompt = `${systemPrompt || ""}
+PENTING:
+- Jawab maksimal 25 kata dalam 1 kalimat utuh (jangan terpotong).
+- Selalu nyambung dengan obrolan sebelumnya.
+- Jika user tanya "yang 1 bulan" setelah bahas VPS Anti Mati atau Script Bot, sebutkan harga paket 1 bulan / 30 hari yang relevan.`.trim();
+
         const chatMessages = [
-            { role: "system", content: systemPrompt },
-            ...(Array.isArray(messages) ? messages : [])
+            { role: "system", content: enhancedSystemPrompt },
+            ...safeMessages
         ];
 
-        // 1. Ambil daftar model aktif dari Groq
         let dynamicModels = [];
         try {
             const modelsRes = await fetch("https://api.groq.com/openai/v1/models", {
@@ -33,25 +62,23 @@ export default async function handler(req, res) {
                 const modelsJson = await modelsRes.json();
                 const allIds = (modelsJson?.data || [])
                     .map((m) => m?.id)
-                    .filter((id) => typeof id === "string" && !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
+                    .filter((id) =>
+                        typeof id === "string" &&
+                        !/whisper|guard|tts|embedding|moderation|vision/i.test(id)
+                    );
 
-                // Prioritaskan model llama / gpt-oss / qwen jika ada
-                const preferred = allIds.filter((id) =>
-                    /llama|gpt-oss|qwen|gemma/i.test(id)
-                );
+                const preferred = allIds.filter((id) => /llama|gpt-oss|qwen|gemma/i.test(id));
                 const others = allIds.filter((id) => !preferred.includes(id));
                 dynamicModels = [...preferred, ...others];
             }
-        } catch (_) {
-            // Abaikan jika gagal mengambil daftar model, pakai fallback di bawah
-        }
+        } catch (_) {}
 
         const fallbackModels = [
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
-            "qwen/qwen3-32b",
             "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b"
+            "openai/gpt-oss-20b",
+            "qwen/qwen3-32b"
         ];
 
         const candidateModels = [...new Set([...dynamicModels, ...fallbackModels])];
@@ -68,8 +95,8 @@ export default async function handler(req, res) {
                 },
                 body: JSON.stringify({
                     model,
-                    temperature: 0.75,
-                    max_tokens: 90,
+                    temperature: 0.65,
+                    max_tokens: 220,
                     messages: chatMessages
                 })
             });
@@ -83,17 +110,13 @@ export default async function handler(req, res) {
             }
 
             if (groqRes.ok) {
-                let reply = data?.choices?.[0]?.message?.content?.trim() || "Maaf kak, kabel otakku tersandung dikit, coba ulangi ya!";
+                const msg = data?.choices?.[0]?.message || {};
+                const rawContent = msg.content || msg.reasoning_content || msg.reasoning || "";
+                const reply = trimToWordLimit(rawContent, 28);
 
-                // Bersihkan tag <think> jika model reasoning mengeluarkannya
-                reply = reply.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-
-                const words = reply.split(/\s+/).filter(Boolean);
-                if (words.length > 30) {
-                    reply = words.slice(0, 30).join(" ");
+                if (reply) {
+                    return res.status(200).json({ reply, modelUsed: model });
                 }
-
-                return res.status(200).json({ reply, modelUsed: model });
             }
 
             lastStatus = groqRes.status;
