@@ -16,14 +16,6 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: "GROQ_API_KEY belum diatur di Vercel Environment Variables." });
     }
 
-    const candidateModels = [
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-        "gemma2-9b-it",
-        "mixtral-8x7b-32768",
-        "deepseek-r1-distill-llama-70b"
-    ];
-
     try {
         const { systemPrompt, messages } = req.body || {};
         const chatMessages = [
@@ -31,8 +23,41 @@ export default async function handler(req, res) {
             ...(Array.isArray(messages) ? messages : [])
         ];
 
-        let lastError = "";
-        let lastStatus = 404;
+        // 1. Ambil daftar model aktif dari Groq
+        let dynamicModels = [];
+        try {
+            const modelsRes = await fetch("https://api.groq.com/openai/v1/models", {
+                headers: { "Authorization": `Bearer ${apiKey}` }
+            });
+            if (modelsRes.ok) {
+                const modelsJson = await modelsRes.json();
+                const allIds = (modelsJson?.data || [])
+                    .map((m) => m?.id)
+                    .filter((id) => typeof id === "string" && !id.includes("whisper") && !id.includes("guard") && !id.includes("tts"));
+
+                // Prioritaskan model llama / gpt-oss / qwen jika ada
+                const preferred = allIds.filter((id) =>
+                    /llama|gpt-oss|qwen|gemma/i.test(id)
+                );
+                const others = allIds.filter((id) => !preferred.includes(id));
+                dynamicModels = [...preferred, ...others];
+            }
+        } catch (_) {
+            // Abaikan jika gagal mengambil daftar model, pakai fallback di bawah
+        }
+
+        const fallbackModels = [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b"
+        ];
+
+        const candidateModels = [...new Set([...dynamicModels, ...fallbackModels])];
+
+        let lastError = "Tidak ada model yang merespons";
+        let lastStatus = 400;
 
         for (const model of candidateModels) {
             const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -74,14 +99,13 @@ export default async function handler(req, res) {
             lastStatus = groqRes.status;
             lastError = data?.error?.message || data?.raw || `Groq HTTP ${groqRes.status}`;
 
-            // Jika error karena rate limit / auth / server error (bukan model 404), hentikan loop
             if (groqRes.status === 401 || groqRes.status === 429) {
                 return res.status(groqRes.status).json({ error: `[${model}] ${lastError}` });
             }
         }
 
         return res.status(lastStatus).json({
-            error: `Semua model gagal (${candidateModels.join(", ")}). Error terakhir: ${lastError}`
+            error: `Semua model gagal. Error terakhir: ${lastError}`
         });
     } catch (err) {
         return res.status(500).json({ error: `Server handler error: ${err.message}` });
