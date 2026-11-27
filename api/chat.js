@@ -58,7 +58,7 @@ export default async function handler(req, res) {
         const finalSystemPrompt = `${systemPrompt || ""}
 ATURAN TAMBAHAN:
 - Panggil pengguna dengan "${callName}" secara natural.
-- Jika sapaan biasa (halo/hai/p), balas singkat & santai seperti: "Halo juga ${callName}, ada yang bisa dibantu?"
+- Jika sapaan biasa (halo/hai/p), balas singkat & santai .
 - Jika tanya RDP/VPS, sebutkan harganya dengan jelas. Jika tanya Bot, sebutkan harga Script Bot Telegram-nya dengan jelas.
 - Panjang jawaban 1 sampai 200 kata, jangan bertele-tele, dan jangan tulis [USER].`.trim();
 
