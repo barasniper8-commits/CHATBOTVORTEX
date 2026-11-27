@@ -22,7 +22,10 @@ export default async function handler(req, res) {
         // Hapus blok <think>...</think> atau <thought>...</thought>
         text = text.replace(/<(think|thought|analysis|reasoning)>[\s\S]*?<\/\1>/gi, " ");
 
-        // Pecah per baris dan buang baris yang merupakan catatan proses berpikir / instruksi bahasa Inggris
+        // Potong jika model mulai mengarang lanjutan giliran percakapan ([USER], [ASSISTANT], User:, Assistant:)
+        text = text.split(/\n?\s*(\[(?:USER|ASSISTANT|SYSTEM)\]|(?:User|Assistant)\s*:)/i)[0];
+
+        // Buang baris meta-instruksi berbahasa Inggris jika sempat muncul
         const metaPatterns = [
             /^\s*(we need to|the user asks|the user is asking|let's respond|let us respond|respond with|style:|tone:|rule:|note:|reasoning:|analysis:)/i,
             /\b(meaning "what are|in indonesian, style humorous|1[–-]30 words|1[–-]200 words)\b/i
@@ -57,8 +60,8 @@ export default async function handler(req, res) {
         const finalSystemPrompt = `${systemPrompt || ""}
 PENTING:
 - Balas langsung ke pengguna dalam bahasa Indonesia alami (1 sampai 200 kata).
-- DILARANG menulis catatan berpikir, rencana jawaban, atau terjemahan maksud user.
-- Panggil pengguna dengan luwes menggunakan "kak", "abang", "bro", atau "mas".
+- Panggil pengguna dengan "kak" atau "bre" secara luwes.
+- DILARANG menulis "[USER]", "[ASSISTANT]", catatan berpikir, atau mengarang balasan pengguna.
 - Selalu nyambung dengan konteks obrolan sebelumnya.`.trim();
 
         const chatMessages = [
@@ -80,7 +83,6 @@ PENTING:
                         !/whisper|guard|tts|embedding|moderation|vision|audio|playai/i.test(id)
                     );
 
-                // Prioritaskan model non-reasoning/chat cepat dulu, lalu model lain
                 const chatFirst = allIds.filter((id) => /llama|gemma|mixtral/i.test(id));
                 const others = allIds.filter((id) => !chatFirst.includes(id));
                 dynamicModels = [...chatFirst, ...others];
@@ -111,7 +113,8 @@ PENTING:
                     model,
                     temperature: 0.7,
                     max_tokens: 550,
-                    messages: chatMessages
+                    messages: chatMessages,
+                    stop: ["[USER]", "[ASSISTANT]", "User:", "Assistant:"]
                 })
             });
 
@@ -125,7 +128,6 @@ PENTING:
 
             if (groqRes.ok) {
                 const msg = data?.choices?.[0]?.message || {};
-                // Utamakan msg.content; jika kosong baru cek reasoning_content
                 const candidateText = msg.content || msg.reasoning_content || "";
                 const reply = sanitizeReply(candidateText, 200);
 
